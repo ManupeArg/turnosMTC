@@ -48,6 +48,19 @@ export const filasCalendario = () => {
   return [...todas].sort();
 };
 
+/** Lunes de la semana a la que pertenece esa fecha. */
+export const lunesDe = (iso: string) => sumarDias(iso, -((deIso(iso).getDay() + 6) % 7));
+
+/** Días en que se atiende de la semana que empieza ese lunes (normalmente lunes a viernes). */
+export const diasDeSemana = (lunes: string) => [0, 1, 2, 3, 4, 5, 6].map((i) => sumarDias(lunes, i)).filter(atiende);
+
+/** Lunes de la semana que conviene mostrar al abrir la agenda: la actual, o la próxima si ya no quedan días de atención. */
+export const lunesInicial = () => {
+  const hoy = hoyIso();
+  const lunes = lunesDe(hoy);
+  return diasDeSemana(lunes).some((d) => d >= hoy) ? lunes : sumarDias(lunes, 7);
+};
+
 /** Hoy (si se atiende) y los días hábiles que siguen. */
 export const proximosDiasHabiles = (n = DIAS_VISIBLES) => {
   const dias: string[] = [];
@@ -64,6 +77,29 @@ export const diasHabilesHasta = (hasta: string) => {
   const dias: string[] = [];
   for (let iso = hoyIso(); iso <= hasta; iso = sumarDias(iso, 1)) if (atiende(iso)) dias.push(iso);
   return dias;
+};
+
+const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+/** "viernes 20/11/2026": con el año, para el historial. */
+export const fechaConAnio = (iso: string) => `${diaLargo(iso)}/${iso.slice(0, 4)}`;
+
+/** "2026-12" -> "Diciembre 2026" */
+export const nombreMes = (mes: string) => {
+  const m = MESES[Number(mes.slice(5, 7)) - 1];
+  return `${m[0].toUpperCase()}${m.slice(1)} ${mes.slice(0, 4)}`;
+};
+
+/** "2026-12" -> "dic 2026" */
+export const mesCorto = (mes: string) => `${MESES_CORTOS[Number(mes.slice(5, 7)) - 1]} ${mes.slice(0, 4)}`;
+
+/** Los últimos N meses, del más viejo al actual: ["2026-07", ..., "2026-12"]. */
+export const ultimosMeses = (n: number) => {
+  const hoy = new Date();
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(hoy.getFullYear(), hoy.getMonth() - (n - 1 - i), 1);
+    return `${d.getFullYear()}-${dos(d.getMonth() + 1)}`;
+  });
 };
 
 /** "Lun 23/11": día corto con el mes, para elegir fechas lejanas. */

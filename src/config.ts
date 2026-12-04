@@ -9,8 +9,9 @@ export const MARCA = {
   /** Cada elemento se muestra en un renglón. */
   horarios: ['Lunes a viernes de 8 a 12 y de 16 a 20 hs.', 'Jueves de 16 a 20 hs.'],
   /** WhatsApp del consultorio, solo números con código de país (ej: '5493851234567').
-   *  Vacío = el botón abre WhatsApp sin destinatario, para simular. */
-  whatsapp: '',
+   *  Es el número donde Dante atiende consultas (no el que envía los recordatorios).
+   *  Mantener igual que CONTACTO en servidor/whatsapp.js. */
+  whatsapp: '5493855181934',
 };
 
 /** Link para escribirle al consultorio por WhatsApp con un mensaje ya armado. */

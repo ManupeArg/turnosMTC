@@ -1,6 +1,6 @@
 import type { DatosPaciente, Estado } from '../types';
 import { duracionDe } from '../config';
-import { proximosDiasHabiles, slotsDe } from './fechas';
+import { atiende, hoyIso, proximosDiasHabiles, slotsDe, sumarDias } from './fechas';
 
 // Pacientes ficticios para mostrar la app. No son personas reales.
 export const PACIENTES_EJEMPLO: DatosPaciente[] = [
@@ -24,6 +24,20 @@ const PLAN: [number, number, number, Estado, boolean?][] = [
   [4, 2, 2, 'pendiente'], [4, 5, 0, 'pendiente'],
 ];
 
+/** Sesiones pasadas de ejemplo: [días hacia atrás, índice de horario, índice de paciente, estado, nota]. */
+const PASADOS: [number, number, number, Estado, string?][] = [
+  [7, 0, 0, 'confirmado', 'Refiere menos molestia al estar sentada. Se repite la rutina de movilidad.'],
+  [14, 2, 0, 'confirmado', 'Segunda sesión. Buena respuesta al ajuste.'],
+  [21, 1, 0, 'confirmado', 'Primera consulta. Evaluación postural y plan de 6 sesiones.'],
+  [7, 4, 1, 'confirmado', 'Control mensual, sin cambios.'],
+  [28, 3, 1, 'no_viene'],
+  [35, 3, 1, 'confirmado'],
+  [10, 6, 2, 'confirmado', 'Se indican ejercicios para hacer en casa.'],
+  [17, 6, 2, 'confirmado'],
+  [3, 8, 4, 'confirmado'],
+  [9, 5, 5, 'no_viene'],
+];
+
 export const turnosEjemplo = () => {
   const dias = proximosDiasHabiles();
   const turnos: { indicePaciente: number; fecha: string; hora: string; estado: Estado; duracion: number; origen: 'consultorio' | 'link'; primera_vez: boolean }[] = [];
@@ -36,5 +50,12 @@ export const turnosEjemplo = () => {
     if (turnos.some((t) => t.fecha === fecha && t.hora === hora)) continue;
     turnos.push({ indicePaciente: p, fecha, hora, estado, duracion: duracionDe(!!porLink), origen: porLink ? 'link' : 'consultorio', primera_vez: !!porLink });
   }
-  return turnos;
+  // Sesiones que ya pasaron, para que el historial y las estadísticas tengan qué mostrar.
+  const pasados = PASADOS.map(([atras, s, p, estado, notas]) => {
+    let fecha = sumarDias(hoyIso(), -atras);
+    while (!atiende(fecha)) fecha = sumarDias(fecha, -1);
+    const slots = slotsDe(fecha);
+    return { indicePaciente: p, fecha, hora: slots[(s * 2) % slots.length], estado, duracion: duracionDe(atras === 21), origen: 'consultorio' as const, primera_vez: atras === 21, notas: notas ?? null };
+  }).filter((t, i, lista) => lista.findIndex((x) => x.fecha === t.fecha && x.hora === t.hora) === i);
+  return [...turnos.map((t) => ({ ...t, notas: null as string | null })), ...pasados];
 };

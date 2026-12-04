@@ -237,5 +237,200 @@ revoke all on function public.reservar_turno(text, text, text, date, text, boole
 grant execute on function public.horarios_no_disponibles(date, date) to anon, authenticated;
 grant execute on function public.reservar_turno(text, text, text, date, text, boolean, text, text, integer, text, text) to anon, authenticated;
 
+-- =====================================================================
+-- Versión 6: envío real de recordatorios por WhatsApp
+-- =====================================================================
+-- El envío lo hace la función /api/recordatorios (Vercel) y las respuestas llegan a /api/whatsapp.
+-- Las dos usan la clave "service_role" de Supabase y solo pueden tocar la base a través de estas funciones.
+
+-- Registro de cada recordatorio: sirve para no mandarlo dos veces y para que la agenda muestre si salió.
+create table if not exists public.avisos_whatsapp (
+  id uuid primary key default gen_random_uuid(),
+  turno_id uuid not null references public.turnos(id) on delete cascade,
+  tipo text not null check (tipo in ('aviso1', 'aviso2')),
+  estado text not null default 'enviando' check (estado in ('enviando', 'enviado', 'error')),
+  intentos integer not null default 1,
+  wamid text,      -- identificador del mensaje que devuelve WhatsApp
+  detalle text,    -- motivo del error, si falló
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (turno_id, tipo)
+);
+
+alter table public.avisos_whatsapp enable row level security;
+drop policy if exists "avisos_lectura" on public.avisos_whatsapp;
+create policy "avisos_lectura" on public.avisos_whatsapp
+  for select to authenticated using (true);
+
+-- Momento exacto en que empieza un turno (hora de Argentina).
+create or replace function public.inicio_turno(p_fecha date, p_hora text) returns timestamptz
+language sql stable as $$
+  select (p_fecha + make_interval(mins => public.minutos(p_hora))) at time zone 'America/Argentina/Cordoba'
+$$;
+
+-- Cuándo sale un recordatorio según la regla configurada. Devuelve null si no corresponde enviarlo.
+-- IMPORTANTE: son las mismas reglas que src/lib/avisos.ts; si cambiás una, cambiá la otra.
+create or replace function public.momento_aviso(p_tipo text, p_regla text, p_fecha date, p_hora text) returns timestamptz
+language sql stable as $$
+  select case
+    when p_regla = 'ninguno' then null
+    when p_tipo = 'aviso1' and p_regla = 'dia_anterior_12'
+      then ((p_fecha - 1) + time '12:00') at time zone 'America/Argentina/Cordoba'
+    when p_tipo = 'aviso2' and p_regla = '3h_1h_primeros'
+      then public.inicio_turno(p_fecha, p_hora) - case when p_hora < '10:00' then interval '1 hour' else interval '3 hours' end
+    when p_regla ~ '^[0-9]{1,3}$'
+      then public.inicio_turno(p_fecha, p_hora) - make_interval(hours => p_regla::int)
+  end
+$$;
+
+-- Devuelve los recordatorios que hay que mandar AHORA y los deja marcados como "enviando",
+-- para que dos ejecuciones seguidas no manden el mismo mensaje.
+-- No se envía si: el paciente avisó que no viene, el turno ya empezó, o el turno se reservó después
+-- del momento en que debía salir el aviso. Si fallan, se reintentan hasta 3 veces.
+create or replace function public.tomar_avisos_pendientes()
+returns table (aviso_id uuid, turno_id uuid, tipo text, whatsapp text, nombre text, fecha date, hora text)
+language sql volatile security definer set search_path = public as $$
+  with cfg as (select c.aviso1, c.aviso2 from public.configuracion c where c.id = 1),
+  cand as (
+    select t.id as turno_id, x.tipo
+      from public.turnos t
+      cross join cfg
+      cross join lateral (values
+        ('aviso1', public.momento_aviso('aviso1', cfg.aviso1, t.fecha, t.hora)),
+        ('aviso2', public.momento_aviso('aviso2', cfg.aviso2, t.fecha, t.hora))) as x(tipo, sale)
+     where t.estado <> 'no_viene'
+       and t.fecha between public.hoy_local() and public.hoy_local() + 8
+       and x.sale is not null
+       and x.sale <= now()
+       and public.inicio_turno(t.fecha, t.hora) > now()
+       and t.created_at <= x.sale
+       -- si ya es hora del segundo recordatorio, el primero no tiene sentido
+       and not (x.tipo = 'aviso1' and coalesce(public.momento_aviso('aviso2', cfg.aviso2, t.fecha, t.hora) <= now(), false))
+       and not exists (
+         select 1 from public.avisos_whatsapp a
+          where a.turno_id = t.id and a.tipo = x.tipo
+            and not (a.estado in ('error', 'enviando') and a.intentos < 3 and a.updated_at < now() - interval '10 minutes'))
+     order by t.fecha, t.hora
+     limit 50
+  ),
+  tomados as (
+    insert into public.avisos_whatsapp as a (turno_id, tipo)
+    select c.turno_id, c.tipo from cand c
+    on conflict (turno_id, tipo) do update
+       set estado = 'enviando', intentos = a.intentos + 1, updated_at = now()
+     where a.estado in ('error', 'enviando') and a.intentos < 3 and a.updated_at < now() - interval '10 minutes'
+    returning a.id, a.turno_id, a.tipo
+  )
+  select k.id, k.turno_id, k.tipo, p.whatsapp, p.nombre, t.fecha, t.hora
+    from tomados k
+    join public.turnos t on t.id = k.turno_id
+    join public.pacientes p on p.id = t.paciente_id
+$$;
+
+-- Anota cómo terminó el envío de un recordatorio.
+create or replace function public.registrar_aviso(p_aviso uuid, p_ok boolean, p_wamid text default null, p_detalle text default null)
+returns void
+language sql volatile security definer set search_path = public as $$
+  update public.avisos_whatsapp
+     set estado = case when p_ok then 'enviado' else 'error' end,
+         wamid = coalesce(p_wamid, wamid),
+         detalle = case when p_ok then null else left(coalesce(p_detalle, 'Error desconocido'), 500) end,
+         updated_at = now()
+   where id = p_aviso
+$$;
+
+-- Respuesta del paciente desde los botones del recordatorio.
+-- p_respuesta: 'confirmar' o 'cancelar'. Devuelve 'confirmado', 'cancelado', 'ocupado', 'ya_paso',
+-- 'telefono_distinto', 'no_encontrado' o 'invalido'.
+create or replace function public.responder_turno(p_turno uuid, p_respuesta text, p_telefono text) returns text
+language plpgsql volatile security definer set search_path = public as $$
+declare
+  v_fecha date;
+  v_hora text;
+  v_whatsapp text;
+begin
+  select t.fecha, t.hora, p.whatsapp into v_fecha, v_hora, v_whatsapp
+    from public.turnos t join public.pacientes p on p.id = t.paciente_id
+   where t.id = p_turno;
+  if not found then return 'no_encontrado'; end if;
+  -- El mensaje tiene que venir del mismo WhatsApp del paciente (se comparan los últimos 8 dígitos).
+  if right(regexp_replace(coalesce(v_whatsapp, ''), '\D', '', 'g'), 8) <> right(regexp_replace(coalesce(p_telefono, ''), '\D', '', 'g'), 8) then
+    return 'telefono_distinto';
+  end if;
+  if public.inicio_turno(v_fecha, v_hora) <= now() then return 'ya_paso'; end if;
+
+  if p_respuesta = 'confirmar' then
+    begin
+      update public.turnos set estado = 'confirmado' where id = p_turno;
+    exception when exclusion_violation then
+      return 'ocupado';  -- había avisado que no venía y otro paciente ya tomó el horario
+    end;
+    return 'confirmado';
+  elsif p_respuesta = 'cancelar' then
+    update public.turnos set estado = 'no_viene' where id = p_turno;
+    return 'cancelado';
+  end if;
+  return 'invalido';
+end;
+$$;
+
+-- Respuesta automática a quien escribe texto libre al número de recordatorios (nadie lee ese número).
+-- Devuelve true como mucho una vez cada 24 horas por teléfono, para no pagar un mensaje por cada cosa que escriban.
+create table if not exists public.respuestas_automaticas (
+  telefono text primary key,
+  ultima timestamptz not null default now()
+);
+alter table public.respuestas_automaticas enable row level security;  -- sin políticas: solo la usa el servidor
+
+create or replace function public.puede_autoresponder(p_telefono text) returns boolean
+language plpgsql volatile security definer set search_path = public as $$
+declare
+  v_tel text := right(regexp_replace(coalesce(p_telefono, ''), '\D', '', 'g'), 15);
+  v_filas int;
+begin
+  if length(v_tel) < 8 then return false; end if;
+  insert into public.respuestas_automaticas as r (telefono) values (v_tel)
+  on conflict (telefono) do update set ultima = now() where r.ultima < now() - interval '24 hours';
+  get diagnostics v_filas = row_count;
+  return v_filas > 0;
+end;
+$$;
+revoke all on function public.puede_autoresponder(text) from public, anon, authenticated;
+grant execute on function public.puede_autoresponder(text) to service_role;
+
+-- Estas funciones solo las puede ejecutar el servidor (clave service_role), nunca la página pública.
+revoke all on function public.tomar_avisos_pendientes() from public, anon, authenticated;
+revoke all on function public.registrar_aviso(uuid, boolean, text, text) from public, anon, authenticated;
+revoke all on function public.responder_turno(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.tomar_avisos_pendientes() to service_role;
+grant execute on function public.registrar_aviso(uuid, boolean, text, text) to service_role;
+grant execute on function public.responder_turno(uuid, text, text) to service_role;
+
+-- =====================================================================
+-- Versión 7: notas por sesión y estadísticas mensuales
+-- =====================================================================
+
+-- Notas que el profesional escribe sobre cada sesión. Solo las ve quien inicia sesión en la agenda.
+alter table public.turnos add column if not exists notas text;
+
+-- Resumen por mes (según la fecha del turno) de los últimos p_meses meses.
+-- total: turnos asignados (incluye los cancelados) · cancelados: el paciente avisó que no venía.
+create or replace function public.estadisticas_mensuales(p_meses integer default 6)
+returns table (mes text, total bigint, cancelados bigint, primera_vez bigint, por_link bigint)
+language sql stable set search_path = public as $$
+  select to_char(t.fecha, 'YYYY-MM'),
+         count(*),
+         count(*) filter (where t.estado = 'no_viene'),
+         count(*) filter (where t.primera_vez),
+         count(*) filter (where t.origen = 'link')
+    from public.turnos t
+   where t.fecha >= (date_trunc('month', public.hoy_local()::timestamp) - make_interval(months => greatest(least(coalesce(p_meses, 6), 24), 1) - 1))::date
+     and t.fecha < (date_trunc('month', public.hoy_local()::timestamp) + interval '1 month')::date
+   group by 1
+   order by 1
+$$;
+revoke all on function public.estadisticas_mensuales(integer) from public, anon;
+grant execute on function public.estadisticas_mensuales(integer) to authenticated;
+
 -- Avisa a la API de Supabase que hay tablas y funciones nuevas.
 notify pgrst, 'reload schema';

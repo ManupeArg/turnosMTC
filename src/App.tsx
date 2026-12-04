@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AgregarTurnoModal } from './components/AgregarTurnoModal';
+import { HistorialModal } from './components/HistorialModal';
 import { CamposPaciente, formDesde, validarPaciente, type FormPaciente } from './components/CamposPaciente';
 import { Modal } from './components/Modal';
 import { TurnoModal } from './components/TurnoModal';
 import { DIAS_AGENDA, MARCA } from './config';
 import * as api from './lib/datos';
 import { avisosDe } from './lib/avisos';
-import { diaLargo, horaLinda, proximosDiasHabiles } from './lib/fechas';
+import { diaLargo, horaLinda, lunesDe, hoyIso, proximosDiasHabiles } from './lib/fechas';
 import { Calendario } from './screens/Calendario';
 import { General } from './screens/General';
 import { Login } from './screens/Login';
@@ -29,6 +30,7 @@ export default function App() {
   const [pantalla, setPantalla] = useState<Pantalla>('general');
   const [aviso, setAviso] = useState<{ texto: string; error?: boolean } | null>(null);
   const [turnoId, setTurnoId] = useState<string | null>(null);
+  const [historial, setHistorial] = useState<Paciente | null>(null);
   const [agregar, setAgregar] = useState<{ fecha?: string; hora?: string; pacienteId?: string } | null>(null);
   const [editando, setEditando] = useState<{ paciente: Paciente; form: FormPaciente; error: string } | null>(null);
 
@@ -36,13 +38,23 @@ export default function App() {
 
   const avisarError = (e: unknown) => setAviso({ texto: e instanceof Error ? e.message : 'Algo salió mal. Probá de nuevo.', error: true });
 
+  /** Desde qué fecha están cargados los turnos: arranca en el lunes de esta semana. */
+  const desde = useRef(lunesDe(hoyIso()));
+
   const recargar = useCallback(async () => {
     try {
-      setDatos(await api.cargarTodo());
+      setDatos(await api.cargarTodo(desde.current));
     } catch (e) {
       avisarError(e);
     }
   }, []);
+
+  /** La agenda pide turnos de semanas anteriores: si todavía no se cargaron, se amplía el rango. */
+  const cargarDesde = useCallback((fecha: string) => {
+    if (fecha >= desde.current) return;
+    desde.current = fecha;
+    recargar();
+  }, [recargar]);
 
   useEffect(() => {
     api.obtenerSesion().then(setSesion).catch(() => setSesion(null));
@@ -52,11 +64,26 @@ export default function App() {
     if (sesion) recargar();
   }, [sesion, recargar]);
 
+  // Con la base real, la agenda se actualiza sola cada minuto: así aparecen las confirmaciones
+  // que llegan por WhatsApp y los turnos que se reservan desde el link, sin tener que recargar.
+  useEffect(() => {
+    if (!sesion || api.MODO_DEMO) return;
+    const actualizar = () => {
+      if (document.visibilityState === 'visible') api.cargarTodo(desde.current).then(setDatos).catch(() => {});
+    };
+    const reloj = setInterval(actualizar, 60000);
+    document.addEventListener('visibilitychange', actualizar);
+    return () => {
+      clearInterval(reloj);
+      document.removeEventListener('visibilitychange', actualizar);
+    };
+  }, [sesion]);
+
   /** Ejecuta un cambio, recarga los datos y muestra el resultado. */
   const ejecutar = async (cambio: () => Promise<unknown>, mensaje?: string) => {
     try {
       await cambio();
-      setDatos(await api.cargarTodo());
+      setDatos(await api.cargarTodo(desde.current));
       setAviso(mensaje ? { texto: mensaje } : null);
       return true;
     } catch (e) {
@@ -130,13 +157,14 @@ export default function App() {
         ) : pantalla === 'general' ? (
           <General datos={datos} onAbrirTurno={setTurnoId} onGuardarConfig={(c) => ejecutar(() => api.guardarConfig(c))} />
         ) : pantalla === 'calendario' ? (
-          <Calendario datos={datos} onAbrirTurno={setTurnoId} onAgregar={(fecha, hora) => setAgregar({ fecha, hora })}
+          <Calendario datos={datos} onCargarDesde={cargarDesde} onAbrirTurno={setTurnoId} onAgregar={(fecha, hora) => setAgregar({ fecha, hora })}
             onBloquear={(fecha, hora) => ejecutar(() => api.crearBloqueo(fecha, hora))} onDesbloquear={(id) => ejecutar(() => api.quitarBloqueo(id))} />
         ) : pantalla === 'pacientes' ? (
           <Pacientes
             datos={datos}
             onEditar={(p) => setEditando({ paciente: p, form: formDesde(p), error: '' })}
             onAgendar={(p) => setAgregar({ pacienteId: p.id })}
+            onHistorial={setHistorial}
             onNuevo={() => ir('nuevo')}
             onCargarEjemplos={() => ejecutar(() => api.cargarEjemplos(), 'Datos de ejemplo cargados.')}
           />
@@ -160,10 +188,10 @@ export default function App() {
 
       {datos && turno && pacienteDelTurno && (
         <TurnoModal
-          turno={turno} paciente={pacienteDelTurno} turnos={datos.turnos} bloqueos={datos.bloqueos} dias={diasElegibles} config={datos.config}
+          turno={turno} paciente={pacienteDelTurno} turnos={datos.turnos} bloqueos={datos.bloqueos} enviados={datos.enviados} dias={diasElegibles} config={datos.config}
           onCambiar={(cambios) => ejecutar(() => api.actualizarTurno(turno.id, cambios))}
           onCancelar={async () => {
-            const texto = `Turno cancelado: ${nombreDe(turno.paciente_id)}, ${diaLargo(turno.fecha)} a las ${horaLinda(turno.hora)}.`;
+            const texto = `Turno eliminado: ${nombreDe(turno.paciente_id)}, ${diaLargo(turno.fecha)} a las ${horaLinda(turno.hora)}.`;
             setTurnoId(null);
             await ejecutar(() => api.cancelarTurno(turno.id), texto);
           }}
@@ -181,6 +209,15 @@ export default function App() {
           }}
           onNuevoPaciente={() => ir('nuevo')}
           onCerrar={() => setAgregar(null)}
+        />
+      )}
+
+      {historial && (
+        <HistorialModal
+          paciente={historial}
+          onCambio={recargar}
+          onAgendar={() => { setAgregar({ pacienteId: historial.id }); setHistorial(null); }}
+          onCerrar={() => setHistorial(null)}
         />
       )}
 

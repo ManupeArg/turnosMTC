@@ -27,6 +27,8 @@ export interface Turno {
   /** Quién cargó el turno: el consultorio o el paciente desde el link público. */
   origen: 'consultorio' | 'link';
   primera_vez: boolean;
+  /** Notas de la sesión que escribe el profesional. */
+  notas?: string | null;
   /** Cuándo se cargó el turno (fecha y hora ISO). Define si llega a salir cada aviso. */
   created_at?: string;
 }
@@ -54,10 +56,33 @@ export interface Config {
   aviso2: string;
 }
 
+/** Resumen de un mes de agenda (por fecha del turno). */
+export interface EstadisticaMes {
+  /** "2026-12" */
+  mes: string;
+  /** Turnos asignados ese mes, contando los que después se cancelaron. */
+  total: number;
+  /** Turnos en los que el paciente avisó que no venía. */
+  cancelados: number;
+  primera_vez: number;
+  por_link: number;
+}
+
+/** Resultado real del envío de un recordatorio por WhatsApp. */
+export interface AvisoEnviado {
+  turno_id: string;
+  tipo: 'aviso1' | 'aviso2';
+  estado: 'enviando' | 'enviado' | 'error';
+  detalle: string | null;
+  updated_at: string;
+}
+
 export interface Datos {
   pacientes: Paciente[];
   turnos: Turno[];
   bloqueos: Bloqueo[];
+  /** Recordatorios de WhatsApp que el servidor ya procesó (enviados o con error). */
+  enviados: AvisoEnviado[];
   config: Config;
 }
 

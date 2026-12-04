@@ -6,6 +6,7 @@ interface Props {
   datos: Datos;
   onEditar: (p: Paciente) => void;
   onAgendar: (p: Paciente) => void;
+  onHistorial: (p: Paciente) => void;
   onNuevo: () => void;
   onCargarEjemplos: () => void;
 }
@@ -25,14 +26,14 @@ const ORDENES: { valor: Orden; texto: string }[] = [
 const aCsv = (filas: (string | number | null)[][]) =>
   '﻿' + filas.map((f) => f.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
 
-export function Pacientes({ datos, onEditar, onAgendar, onNuevo, onCargarEjemplos }: Props) {
+export function Pacientes({ datos, onEditar, onAgendar, onHistorial, onNuevo, onCargarEjemplos }: Props) {
   const [busqueda, setBusqueda] = useState('');
   const [orden, setOrden] = useState<Orden>('apellido');
   const [origen, setOrigen] = useState('');
   const [ciudad, setCiudad] = useState('');
 
   const proximoTurno = (id: string) =>
-    datos.turnos.filter((x) => x.paciente_id === id && x.estado !== 'no_viene').sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))[0];
+    datos.turnos.filter((x) => x.paciente_id === id && x.estado !== 'no_viene' && x.fecha >= hoyIso()).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))[0];
   const textoProximo = (id: string) => {
     const t = proximoTurno(id);
     return t ? `${diaLargo(t.fecha)} · ${horaLinda(t.hora)}` : '';
@@ -146,6 +147,7 @@ export function Pacientes({ datos, onEditar, onAgendar, onNuevo, onCargarEjemplo
               </div>
               <div className="pac-turno suave chico">{textoProximo(p.id) ? `Próximo turno: ${textoProximo(p.id)}` : 'Sin turnos próximos'}</div>
               <div className="chips">
+                <button type="button" className="btn btn-borde" onClick={() => onHistorial(p)} aria-label={`Ver el historial de ${p.nombre} ${p.apellido}`}>Historial</button>
                 <button type="button" className="btn btn-borde" onClick={() => onEditar(p)} aria-label={`Editar a ${p.nombre} ${p.apellido}`}>Editar</button>
                 <button type="button" className="btn btn-oscuro" onClick={() => onAgendar(p)} aria-label={`Agendar turno a ${p.nombre} ${p.apellido}`}>Agendar turno</button>
               </div>

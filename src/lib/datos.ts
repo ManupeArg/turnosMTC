@@ -1,17 +1,19 @@
 // Capa de datos. Con Supabase configurado lee y escribe ahí;
 // sin configurar, guarda todo en el navegador (modo demo) para poder probar la app al toque.
-import type { Bloqueo, Config, Datos, DatosPaciente, NoDisponible, Paciente, Turno } from '../types';
+import type { AvisoEnviado, Bloqueo, Config, Datos, EstadisticaMes, DatosPaciente, NoDisponible, Paciente, Turno } from '../types';
 import { PACIENTES_EJEMPLO, turnosEjemplo } from './ejemplos';
 import { DIAS_RESERVA, duracionDe, PASO_MIN } from '../config';
 import { AVISO1_PREDETERMINADO, AVISO2_PREDETERMINADO } from './avisos';
 import { cabe, crearOcupado, ocupaLugar } from './disponibilidad';
-import { hoyIso, sumarDias, yaPaso } from './fechas';
+import { hoyIso, sumarDias, ultimosMeses, yaPaso } from './fechas';
 import { supabase } from './supabase';
 
 export const MODO_DEMO = !supabase;
 
 const CONFIG_INICIAL: Config = { aviso1: AVISO1_PREDETERMINADO, aviso2: AVISO2_PREDETERMINADO };
 const HORARIO_OCUPADO = 'Ese horario ya está ocupado. Elegí otro.';
+const BASE_DESACTUALIZADA = 'La base de datos está desactualizada: ejecutá de nuevo supabase/schema.sql en el SQL Editor de Supabase.';
+const COLUMNAS_TURNO = 'id,paciente_id,fecha,hora,estado,duracion,origen,primera_vez,notas,created_at';
 
 const fallar = (error: { message: string; code?: string } | null) => {
   if (!error) return;
@@ -22,17 +24,17 @@ const fallar = (error: { message: string; code?: string } | null) => {
 
 // ---------- Modo demo (localStorage) ----------
 
-const CLAVE = 'turnos-demo-v5';
+const CLAVE = 'turnos-demo-v6';
 const CLAVE_SESION = 'turnos-demo-sesion';
 const nuevoId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
 
 const armarEjemplos = (): Datos => {
   const pacientes: Paciente[] = PACIENTES_EJEMPLO.map((p, i) => ({ ...p, id: nuevoId(), created_at: new Date(Date.now() - (30 - i * 3) * 86400000).toISOString() }));
   const turnos: Turno[] = turnosEjemplo().map((t) => ({
-    id: nuevoId(), paciente_id: pacientes[t.indicePaciente].id, fecha: t.fecha, hora: t.hora, estado: t.estado, duracion: t.duracion, origen: t.origen, primera_vez: t.primera_vez,
+    id: nuevoId(), paciente_id: pacientes[t.indicePaciente].id, fecha: t.fecha, hora: t.hora, estado: t.estado, duracion: t.duracion, origen: t.origen, primera_vez: t.primera_vez, notas: t.notas,
     created_at: new Date(Date.now() - 7 * 86400000).toISOString(),
   }));
-  return { pacientes, turnos, bloqueos: [], config: { ...CONFIG_INICIAL } };
+  return { pacientes, turnos, bloqueos: [], enviados: [], config: { ...CONFIG_INICIAL } };
 };
 
 const leerLocal = (): Datos => {
@@ -42,6 +44,7 @@ const leerLocal = (): Datos => {
       const datos = JSON.parse(crudo) as Datos;
       // Si los turnos guardados quedaron todos en el pasado, se regeneran los ejemplos.
       datos.bloqueos = datos.bloqueos ?? [];
+      datos.enviados = [];
       if (datos.turnos.some((t) => t.fecha >= hoyIso()) || datos.turnos.length === 0) return datos;
     }
   } catch {
@@ -91,25 +94,29 @@ export async function salir(): Promise<void> {
 
 // ---------- Lectura ----------
 
-export async function cargarTodo(): Promise<Datos> {
+/** `desde`: fecha a partir de la cual se traen turnos y bloqueos (por defecto hoy; la agenda pide semanas anteriores). */
+export async function cargarTodo(desde: string = hoyIso()): Promise<Datos> {
   if (!supabase) return leerLocal();
-  const [pacientes, turnos, bloqueos, config] = await Promise.all([
+  const [pacientes, turnos, bloqueos, config, enviados] = await Promise.all([
     supabase.from('pacientes').select('id,nombre,apellido,whatsapp,email,ciudad,edad,sexo,como_nos_conocio,created_at').order('apellido'),
-    supabase.from('turnos').select('id,paciente_id,fecha,hora,estado,duracion,origen,primera_vez,created_at').gte('fecha', hoyIso()).order('fecha').order('hora'),
-    supabase.from('bloqueos').select('id,fecha,hora').gte('fecha', hoyIso()).order('fecha'),
+    supabase.from('turnos').select(COLUMNAS_TURNO).gte('fecha', desde).order('fecha').order('hora'),
+    supabase.from('bloqueos').select('id,fecha,hora').gte('fecha', desde).order('fecha'),
     supabase.from('configuracion').select('aviso1,aviso2').eq('id', 1).maybeSingle(),
+    supabase.from('avisos_whatsapp').select('turno_id,tipo,estado,detalle,updated_at').order('updated_at', { ascending: false }).limit(500),
   ]);
-  if (turnos.error?.code === '42703' || pacientes.error?.code === '42703' || config.error?.code === '42703' || bloqueos.error?.code === '42P01' || bloqueos.error?.code === 'PGRST205') {
-    throw new Error('La base de datos está desactualizada: ejecutá de nuevo supabase/schema.sql en el SQL Editor de Supabase.');
+  if (turnos.error?.code === '42703' || pacientes.error?.code === '42703' || config.error?.code === '42703' || bloqueos.error?.code === '42P01' || bloqueos.error?.code === 'PGRST205' || enviados.error?.code === '42P01' || enviados.error?.code === 'PGRST205') {
+    throw new Error(BASE_DESACTUALIZADA);
   }
   fallar(pacientes.error);
   fallar(turnos.error);
   fallar(bloqueos.error);
+  fallar(enviados.error);
   fallar(config.error);
   return {
     pacientes: (pacientes.data ?? []) as Paciente[],
     turnos: (turnos.data ?? []) as Turno[],
     bloqueos: (bloqueos.data ?? []) as Bloqueo[],
+    enviados: (enviados.data ?? []) as AvisoEnviado[],
     config: (config.data as Config | null) ?? { ...CONFIG_INICIAL },
   };
 }
@@ -148,7 +155,7 @@ export async function crearTurno(turno: { paciente_id: string; fecha: string; ho
   fallar(error);
 }
 
-export async function actualizarTurno(id: string, cambios: Partial<Pick<Turno, 'fecha' | 'hora' | 'estado' | 'duracion'>>): Promise<void> {
+export async function actualizarTurno(id: string, cambios: Partial<Pick<Turno, 'fecha' | 'hora' | 'estado' | 'duracion' | 'notas'>>): Promise<void> {
   if (!supabase) {
     const todo = leerLocal();
     const actual = todo.turnos.find((t) => t.id === id);
@@ -173,6 +180,44 @@ export async function cancelarTurno(id: string): Promise<void> {
   }
   const { error } = await supabase.from('turnos').delete().eq('id', id);
   fallar(error);
+}
+
+// ---------- Historial de un paciente ----------
+
+/** Todos los turnos de un paciente, del más reciente al más viejo (incluye los de meses anteriores). */
+export async function historialPaciente(pacienteId: string): Promise<Turno[]> {
+  if (!supabase) {
+    return leerLocal().turnos.filter((t) => t.paciente_id === pacienteId).sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora));
+  }
+  const { data, error } = await supabase.from('turnos').select(COLUMNAS_TURNO).eq('paciente_id', pacienteId)
+    .order('fecha', { ascending: false }).order('hora', { ascending: false }).limit(1000);
+  if (error?.code === '42703') throw new Error(BASE_DESACTUALIZADA);
+  fallar(error);
+  return (data ?? []) as Turno[];
+}
+
+// ---------- Estadísticas ----------
+
+/** Resumen de los últimos meses (del más viejo al actual). Los meses sin turnos vienen en cero. */
+export async function estadisticas(meses = 6): Promise<EstadisticaMes[]> {
+  const lista = ultimosMeses(meses);
+  let filas: EstadisticaMes[];
+  if (!supabase) {
+    const turnos = leerLocal().turnos;
+    filas = lista.map((mes) => {
+      const delMes = turnos.filter((t) => t.fecha.startsWith(mes));
+      return {
+        mes, total: delMes.length, cancelados: delMes.filter((t) => t.estado === 'no_viene').length,
+        primera_vez: delMes.filter((t) => t.primera_vez).length, por_link: delMes.filter((t) => t.origen === 'link').length,
+      };
+    });
+  } else {
+    const { data, error } = await supabase.rpc('estadisticas_mensuales', { p_meses: meses });
+    if (error?.code === 'PGRST202' || error?.code === '42883') throw new Error(BASE_DESACTUALIZADA);
+    fallar(error);
+    filas = ((data ?? []) as EstadisticaMes[]).map((f) => ({ mes: f.mes, total: Number(f.total), cancelados: Number(f.cancelados), primera_vez: Number(f.primera_vez), por_link: Number(f.por_link) }));
+  }
+  return lista.map((mes) => filas.find((f) => f.mes === mes) ?? { mes, total: 0, cancelados: 0, primera_vez: 0, por_link: 0 });
 }
 
 // ---------- Bloqueos (días u horarios que el profesional cierra a mano) ----------
@@ -276,7 +321,7 @@ export async function cargarEjemplos(): Promise<void> {
   const { data, error } = await supabase.from('pacientes').insert(PACIENTES_EJEMPLO).select('id');
   fallar(error);
   const ids = (data ?? []).map((p) => p.id as string);
-  const turnos = turnosEjemplo().map((t) => ({ paciente_id: ids[t.indicePaciente], fecha: t.fecha, hora: t.hora, estado: t.estado, duracion: t.duracion, origen: t.origen, primera_vez: t.primera_vez }));
+  const turnos = turnosEjemplo().map((t) => ({ paciente_id: ids[t.indicePaciente], fecha: t.fecha, hora: t.hora, estado: t.estado, duracion: t.duracion, origen: t.origen, primera_vez: t.primera_vez, notas: t.notas }));
   const resultado = await supabase.from('turnos').insert(turnos);
   fallar(resultado.error);
 }

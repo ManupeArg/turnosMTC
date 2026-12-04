@@ -313,3 +313,38 @@ button.cal-bloqueado:hover { background: #3a3d41; }
   .reserva .franja { align-items: stretch; }
   .reserva input, .reserva select { text-align: center; }
 }
+
+/* Semana en la agenda: hoy resaltado, días pasados atenuados */
+.cal-hoy { background: #fff7d1; }
+.cal-dia-hoy { box-shadow: 0 0 0 2px var(--tinta); }
+.cal-pasado { background: #f6f7f8; }
+.cal-pasado .cal-turno { opacity: 0.75; }
+.dia-pill-hoy { border: 2px solid var(--tinta); font-weight: 600; }
+
+/* En el celular, las flechas de la semana quedan en un solo renglón */
+@media (max-width: 640px) {
+  .cal-nav { gap: 8px; }
+  .cal-rango { flex: 1 1 0; min-width: 0; font-size: 15px; text-align: center; }
+  .cal-nav .btn-borde { flex-basis: 100%; }
+}
+
+/* Estadísticas del mes */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; }
+.tile { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border: 1px solid var(--gris-linea); border-radius: 10px; background: var(--gris-fondo); }
+.tile-numero { font-family: var(--titulos); font-weight: 700; font-size: 32px; line-height: 1.1; }
+.tile-nombre { font-size: 14px; color: var(--gris-texto); }
+.tabla-caja { overflow-x: auto; }
+.tabla { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.tabla caption { text-align: left; font-weight: 600; padding-bottom: 6px; }
+.tabla th, .tabla td { padding: 8px 10px; border-top: 1px solid var(--gris-linea); text-align: right; }
+.tabla th:first-child { text-align: left; font-weight: 500; }
+.tabla thead th { border-top: 0; font-size: 13px; font-weight: 600; color: var(--gris-texto); }
+
+/* Historial y notas */
+textarea { font: inherit; color: inherit; width: 100%; padding: 9px 12px; border: 1px solid var(--gris-borde); border-radius: 8px; background: var(--blanco); resize: vertical; }
+.resumen-neutro { background: var(--gris-fondo); border: 1px solid var(--gris-linea); }
+.historial-seccion { display: flex; flex-direction: column; gap: 10px; }
+.historial-seccion h3 { margin: 6px 0 0; font-family: var(--titulos); font-weight: 600; font-size: 16px; }
+.historial-fila { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.historial-sesion { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--gris-linea); border-radius: 10px; }
+.nota-sesion .btn { min-height: 38px; padding: 4px 14px; }

@@ -106,3 +106,7 @@ Los dos se pueden cambiar en General por una cantidad fija de horas. Si un turno
 ## Exportar pacientes
 
 En Pacientes, "Exportar" descarga un CSV (se abre con Excel) con la lista tal como se ve: respeta la búsqueda, los filtros y el orden elegidos.
+
+## WhatsApp real
+
+El envío de recordatorios y la lectura de las respuestas ya están programados (`api/recordatorios.js`, `api/whatsapp.js`, `servidor/whatsapp.js`). Para activarlos hay que dar de alta el número en Meta, crear la plantilla y cargar las variables en Vercel: el paso a paso está en `docs/WHATSAPP.md`.

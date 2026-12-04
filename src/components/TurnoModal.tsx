@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { MARCA } from '../config';
+import { MODO_DEMO } from '../lib/datos';
 import { avisosDe } from '../lib/avisos';
 import { diaLargo, horaLinda } from '../lib/fechas';
 import { cabe, crearOcupado } from '../lib/disponibilidad';
-import { ESTADOS, ORDEN_ESTADOS, type Bloqueo, type Config, type Paciente, type Turno } from '../types';
+import { ESTADOS, ORDEN_ESTADOS, type AvisoEnviado, type Bloqueo, type Config, type Paciente, type Turno } from '../types';
 import { Modal } from './Modal';
+import { NotaSesion } from './NotaSesion';
 import { SelectorHorario } from './SelectorHorario';
 
 interface Props {
@@ -12,16 +14,26 @@ interface Props {
   paciente: Paciente;
   turnos: Turno[];
   bloqueos: Bloqueo[];
+  /** Lo que el servidor ya hizo con los recordatorios de este turno. */
+  enviados: AvisoEnviado[];
   dias: string[];
   config: Config;
-  onCambiar: (cambios: Partial<Pick<Turno, 'fecha' | 'hora' | 'estado' | 'duracion'>>) => void;
+  onCambiar: (cambios: Partial<Pick<Turno, 'fecha' | 'hora' | 'estado' | 'duracion' | 'notas'>>) => Promise<unknown> | void;
   onCancelar: () => void;
   onCerrar: () => void;
 }
 
-export function TurnoModal({ turno, paciente, turnos, bloqueos, dias, config, onCambiar, onCancelar, onCerrar }: Props) {
+export function TurnoModal({ turno, paciente, turnos, bloqueos, enviados, dias, config, onCambiar, onCancelar, onCerrar }: Props) {
   const [confirmando, setConfirmando] = useState(false);
   const avisos = avisosDe(turno, turnos, config);
+  /** Estado real del envío (si el servidor ya lo procesó); si no, lo que está previsto. */
+  const estadoDe = (indice: number, previsto: string) => {
+    const real = enviados.find((e) => e.turno_id === turno.id && e.tipo === (indice === 0 ? 'aviso1' : 'aviso2'));
+    if (real?.estado === 'enviado') return 'enviado ✓';
+    if (real?.estado === 'error') return `falló el envío (${real.detalle ?? 'sin detalle'})`;
+    if (real?.estado === 'enviando') return 'enviando…';
+    return previsto;
+  };
   const ocupado = crearOcupado(turnos, bloqueos, { exceptoId: turno.id });
   const duraciones = [15, 30];
   const diasConTurno = dias.includes(turno.fecha) ? dias : [turno.fecha, ...dias];
@@ -45,21 +57,23 @@ export function TurnoModal({ turno, paciente, turnos, bloqueos, dias, config, on
         </div>
       </div>
 
+      <NotaSesion id="nota-turno" valor={turno.notas} onGuardar={(notas) => onCambiar({ notas })} />
+
       {turno.estado === 'no_viene' && <p className="nota">Avisó que no viene: este día y horario quedó libre para que lo tome otro paciente.</p>}
 
       <div className="wa">
         <div className="wa-titulo">Recordatorio por WhatsApp</div>
         <ul className="avisos">
-          {avisos.map((a) => (
+          {avisos.map((a, i) => (
             <li key={a.nombre}>
-              <strong>{a.nombre}</strong> · {a.regla}: {a.seEnvia ? `sale el ${a.cuando}` : 'no se envía, el turno se reservó con menos anticipación'}
+              <strong>{a.nombre}</strong> · {a.regla}: {estadoDe(i, a.seEnvia ? `sale el ${a.cuando}` : 'no se envía, el turno se reservó con menos anticipación')}
             </li>
           ))}
         </ul>
         <div className="wa-globo">
           Hola {paciente.nombre}, te recordamos tu turno en {MARCA.consultorio} el {diaLargo(turno.fecha)} a las {horaLinda(turno.hora)}. ¿Venís?
         </div>
-        <div className="suave chico">Demo: probá cómo responde el paciente.</div>
+        <div className="suave chico">{MODO_DEMO ? 'Demo: probá cómo responde el paciente.' : 'Si el paciente te avisó por otro medio, marcá vos su respuesta:'}</div>
         <div className="chips">
           <button type="button" className="btn btn-borde btn-pastilla" onClick={() => onCambiar({ estado: 'confirmado' })}>Sí, confirmo</button>
           <button type="button" className="btn btn-borde btn-pastilla" onClick={() => onCambiar({ estado: 'no_viene' })}>No puedo ir</button>
@@ -86,11 +100,11 @@ export function TurnoModal({ turno, paciente, turnos, bloqueos, dias, config, on
       <div className="modal-pie">
         {confirmando ? (
           <div className="chips">
-            <button type="button" className="btn btn-peligro" onClick={onCancelar}>Sí, cancelar el turno</button>
+            <button type="button" className="btn btn-peligro" onClick={onCancelar}>Sí, eliminar el turno</button>
             <button type="button" className="btn btn-borde" onClick={() => setConfirmando(false)}>No</button>
           </div>
         ) : (
-          <button type="button" className="btn btn-peligro-borde" onClick={() => setConfirmando(true)}>Cancelar turno</button>
+          <button type="button" className="btn btn-peligro-borde" onClick={() => setConfirmando(true)} title="Borra el turno por completo (por ejemplo, si se cargó por error). No cuenta como cancelación en las estadísticas.">Eliminar turno</button>
         )}
         <button type="button" className="btn btn-primario" onClick={onCerrar}>Listo</button>
       </div>

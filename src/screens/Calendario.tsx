@@ -1,26 +1,31 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { cubre, diaBloqueado, horaBloqueada, ocupaLugar } from '../lib/disponibilidad';
 import { Modal } from '../components/Modal';
-import { DIAS_VISIBLES, PASO_MIN } from '../config';
-import { diaConMes, diaCorto, diaLargo, esManana, filasCalendario, horaLinda, hoyIso, proximosDiasHabiles, slotsDe } from '../lib/fechas';
+import { PASO_MIN } from '../config';
+import { diaConMes, diaCorto, diaLargo, diasDeSemana, esManana, filasCalendario, horaLinda, hoyIso, lunesInicial, slotsDe, sumarDias } from '../lib/fechas';
 import { useEsMovil } from '../lib/useEsMovil';
 import { ESTADOS, ORDEN_ESTADOS, type Datos, type Turno } from '../types';
 
 interface Props {
   datos: Datos;
+  /** Avisa desde qué fecha hacen falta los turnos (al ir a semanas anteriores). */
+  onCargarDesde: (fecha: string) => void;
   onAbrirTurno: (id: string) => void;
   onAgregar: (fecha: string, hora?: string) => void;
   onBloquear: (fecha: string, hora: string | null) => void;
   onDesbloquear: (id: string) => void;
 }
 
-export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbloquear }: Props) {
+export function Calendario({ datos, onCargarDesde, onAbrirTurno, onAgregar, onBloquear, onDesbloquear }: Props) {
   // En tablet vertical entra la grilla completa; la lista por día queda solo para el celular.
   const esMovil = useEsMovil(640);
-  const [pagina, setPagina] = useState(0);
-  /** Página 0 = desde hoy; cada página avanza DIAS_VISIBLES días hábiles. */
-  const dias = useMemo(() => proximosDiasHabiles(DIAS_VISIBLES * (pagina + 1)).slice(-DIAS_VISIBLES), [pagina]);
-  const [diaMovil, setDiaMovil] = useState(dias[0]);
+  /** Se muestra una semana completa (lunes a viernes). 0 = la actual; negativos = semanas anteriores. */
+  const [semana, setSemana] = useState(0);
+  const inicio = useMemo(() => lunesInicial(), []);
+  const lunes = useMemo(() => sumarDias(inicio, semana * 7), [inicio, semana]);
+  const dias = useMemo(() => diasDeSemana(lunes), [lunes]);
+  useEffect(() => { onCargarDesde(lunes); }, [lunes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [diaMovil, setDiaMovil] = useState(hoyIso());
   const [confirmar, setConfirmar] = useState<{ fecha: string; turnos: number } | null>(null);
   const [modoBloqueo, setModoBloqueo] = useState(false);
   const [otroDia, setOtroDia] = useState('');
@@ -37,6 +42,7 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
   const continua = (fecha: string, hora: string) => datos.turnos.some((t) => ocupaLugar(t) && t.hora !== hora && cubre(t, fecha, hora));
   /** Turnos de ese horario cuyo paciente avisó que no viene: el lugar quedó libre. */
   const noVienenEn = (fecha: string, hora: string) => datos.turnos.filter((t) => !ocupaLugar(t) && t.fecha === fecha && t.hora === hora);
+  const noVienenDe = (fecha: string) => datos.turnos.filter((t) => !ocupaLugar(t) && t.fecha === fecha).length;
   const cantidad = (fecha: string) => datos.turnos.filter((t) => ocupaLugar(t) && t.fecha === fecha).length;
   const textoCantidad = (c: number) => (c === 0 ? 'Sin turnos' : c === 1 ? '1 turno' : `${c} turnos`);
   const diasCerrados = bloqueos.filter((b) => b.hora === null).sort((a, b) => a.fecha.localeCompare(b.fecha));
@@ -57,10 +63,10 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
 
   const navegacion = (
     <div className="cal-nav">
-      <button type="button" className="btn btn-flecha" disabled={pagina === 0} onClick={() => setPagina(pagina - 1)} aria-label="Días anteriores">‹</button>
-      <span className="cal-rango">{diaConMes(dias[0])} al {diaConMes(dias[dias.length - 1])}</span>
-      <button type="button" className="btn btn-flecha" onClick={() => setPagina(pagina + 1)} aria-label="Días siguientes">›</button>
-      {pagina > 0 && <button type="button" className="btn btn-borde" onClick={() => setPagina(0)}>Volver a hoy</button>}
+      <button type="button" className="btn btn-flecha" onClick={() => setSemana(semana - 1)} aria-label="Semana anterior">‹</button>
+      <span className="cal-rango">Semana del {diaConMes(dias[0])} al {diaConMes(dias[dias.length - 1])}</span>
+      <button type="button" className="btn btn-flecha" onClick={() => setSemana(semana + 1)} aria-label="Semana siguiente">›</button>
+      {semana !== 0 && <button type="button" className="btn btn-borde" onClick={() => { setSemana(0); setDiaMovil(hoy); }}>Volver a esta semana</button>}
     </div>
   );
 
@@ -82,7 +88,7 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
       <header className="cabecera-pantalla">
         <div>
           <h1>Calendario</h1>
-          <p className="suave">Tocá un turno para editarlo o un horario libre para agregar uno.</p>
+          <p className="suave">Tocá un turno para editarlo o un horario libre para agregar uno. El día de hoy va resaltado en amarillo.</p>
         </div>
         <div className="chips">
           {ORDEN_ESTADOS.map((e) => <span key={e} className={`pastilla ${ESTADOS[e].clase}`}>{ESTADOS[e].marca} {ESTADOS[e].nombre}</span>)}
@@ -117,7 +123,8 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
   );
 
   if (esMovil) {
-    const dia = dias.includes(diaMovil) ? diaMovil : dias[0];
+    const dia = dias.includes(diaMovil) ? diaMovil : dias.includes(hoy) ? hoy : dias[0];
+    const diaPasado = dia < hoy;
     const cerrado = diaBloqueado(bloqueos, dia);
     const filaDe = (h: string) => {
       const t = turnoEn(dia, h);
@@ -135,7 +142,7 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
           <span className="agenda-texto"><strong>{nombre(t)}</strong><span>{ESTADOS[t.estado].marca} {ESTADOS[t.estado].nombre} · {t.duracion} min{t.primera_vez ? ' · Primera vez' : ''}</span></span>
         </button>
       );
-      else if (continua(dia, h)) fila = null; // segundo bloque de un turno de 30 minutos
+      else if (continua(dia, h) || diaPasado) fila = null; // segundo bloque de un turno de 30 minutos, o día que ya pasó
       else if (cerrado) fila = (
         <div className="agenda-fila agenda-bloqueada">
           <span className="fila-hora">{horaLinda(h)}</span>
@@ -164,10 +171,10 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
     return (
       <div className="pantalla">
         {cabecera}
-        <div className="tira-dias">
+        <div className="tira-dias" style={{ gridTemplateColumns: `repeat(${dias.length}, minmax(0, 1fr))` }}>
           {dias.map((d) => (
-            <button key={d} type="button" aria-pressed={d === dia} aria-label={`${diaLargo(d)}, ${textoCantidad(cantidad(d))}`} className={`dia-pill ${d === dia ? 'dia-pill-activo' : ''}`} onClick={() => setDiaMovil(d)}>
-              <span>{diaCorto(d).split(' ')[0]}</span>
+            <button key={d} type="button" aria-pressed={d === dia} aria-label={`${diaLargo(d)}, ${textoCantidad(cantidad(d))}`} className={`dia-pill ${d === dia ? 'dia-pill-activo' : ''} ${d === hoy ? 'dia-pill-hoy' : ''}`} onClick={() => setDiaMovil(d)}>
+              <span>{d === hoy ? 'Hoy' : diaCorto(d).split(' ')[0]}</span>
               <strong>{diaCorto(d).split(' ')[1]}</strong>
               <span className="dia-pill-n">{diaBloqueado(bloqueos, d) ? 'Bloq.' : cantidad(d) || '–'}</span>
             </button>
@@ -175,8 +182,9 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
         </div>
         <div className="cabecera-pantalla">
           <h2>{dia === hoy ? 'Hoy, ' : ''}{diaLargo(dia)}{cerrado ? ' · día bloqueado' : ''}</h2>
-          {modoBloqueo && botonDia(dia)}
+          {modoBloqueo && !diaPasado && botonDia(dia)}
         </div>
+        {diaPasado && cantidad(dia) === 0 && noVienenDe(dia) === 0 && <p className="suave">Ese día no hubo turnos.</p>}
         {franjas.map((f) => (
           <section key={f.nombre} className="agenda-movil">
             <h3>{f.nombre}</h3>
@@ -197,7 +205,7 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
             <div key={d} className={`cal-dia ${d === hoy ? 'cal-dia-hoy' : ''}`}>
               <strong>{d === hoy ? 'Hoy · ' : ''}{diaCorto(d)}</strong>
               <span>{diaBloqueado(bloqueos, d) ? 'Día bloqueado' : textoCantidad(cantidad(d))}</span>
-              {modoBloqueo && botonDia(d)}
+              {modoBloqueo && d >= hoy && botonDia(d)}
             </div>
           ))}
           {filas.map((h, i) => {
@@ -228,6 +236,8 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
                     contenido = null;
                   } else if (!abierto) {
                     contenido = <div className="cal-cerrado" title="No se atiende" />;
+                  } else if (d < hoy) {
+                    contenido = null; // día pasado: se ven los turnos que hubo, pero no se cargan nuevos
                   } else if (diaBloqueado(bloqueos, d)) {
                     contenido = <div className="cal-bloqueado">Bloqueado</div>;
                   } else if (b) {
@@ -241,7 +251,7 @@ export function Calendario({ datos, onAbrirTurno, onAgregar, onBloquear, onDesbl
                   }
                   const cancelado = abierto ? noVienenEn(d, h)[0] : undefined;
                   return (
-                    <div key={d} className={`cal-celda ${cancelado ? 'cal-celda-doble' : ''} ${sigue ? 'cal-continua' : ''} ${marca}`}>
+                    <div key={d} className={`cal-celda ${cancelado ? 'cal-celda-doble' : ''} ${sigue ? 'cal-continua' : ''} ${d === hoy ? 'cal-hoy' : ''} ${d < hoy ? 'cal-pasado' : ''} ${marca}`}>
                       {cancelado && (
                         <button type="button" className={`cal-turno cal-cancelado ${ESTADOS[cancelado.estado].clase}`} onClick={() => onAbrirTurno(cancelado.id)}
                           aria-label={`${nombre(cancelado)} avisó que no viene el ${diaLargo(d)} a las ${horaLinda(h)}. Horario liberado.`} title={`${nombre(cancelado)}: no viene`}>
